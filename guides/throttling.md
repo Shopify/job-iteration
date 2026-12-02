@@ -1,4 +1,6 @@
-Iteration comes with a special wrapper enumerator that allows you to throttle iterations based on external signal (e.g. database health).
+# Throttling
+
+Iteration comes with a special wrapper enumerator that allows you to throttle iterations based on external signals (e.g. database health).
 
 Consider this example:
 
@@ -33,36 +35,52 @@ def build_enumerator(_params, cursor:)
       cursor: cursor
     ),
     throttle_on: -> { DatabaseStatus.unhealthy? },
-    backoff: 30.seconds
+    backoff: 30.seconds,
+    check_before_fetch: true
   )
 end
 ```
+
+Note that it's up to you to implement `DatabaseStatus.unhealthy?` in a way that works for your database choice. At Shopify, this checks the following MySQL metrics:
+
+* Replication lag across all regions
+* DB threads
+* DB is available for writes (otherwise indicates a failover happening)
+* [Semian](https://github.com/shopify/semian) open circuits
+
+## When the throttle is checked
+
+With `check_before_fetch: false` (the legacy default), the throttle is checked after fetching the next value from the wrapped enumerator:
+
+```
+Get value -> Throttle? -(no)> Yield value -> ...
+```
+
+With `check_before_fetch: true`, the throttle is checked before fetching the next value:
+
+```
+Throttle? -(no)> Get value -> Yield value -> ...
+```
+
+For most throttles, the `check_before_fetch: true` behaviour is preferred as it prevents unnecessary work when the throttle condition is met. Counting throttles may need to account for one additional throttle check when switching from `check_before_fetch: false` to `check_before_fetch: true`.
+
+## Applying throttling globally
 
 If you want to apply throttling on all jobs, you can subclass your own EnumeratorBuilder and override the default
 enumerator builder. The builder always wraps the returned enumerators from `build_enumerator`
 
 ```ruby
 class MyOwnBuilder < JobIteration::EnumeratorBuilder
-  class Wrapper < Enumerator
-    class << self
-      def wrap(_builder, enum)
-        ThrottleEnumerator.new(
-          enum,
-          nil,
-          throttle_on: -> { DatabaseStatus.unhealthy? },
-          backoff: 30.seconds
-        )
-      end
-    end
+  def wrap(builder, enum)
+    super(builder, JobIteration::ThrottleEnumerator.new(
+      enum,
+      @job,
+      throttle_on: -> { DatabaseStatus.unhealthy? },
+      backoff: 30.seconds,
+      check_before_fetch: true
+    ).to_enum)
   end
 end
 
 JobIteration.enumerator_builder = MyOwnBuilder
 ```
-
-Note that it's up to you to implement `DatabaseStatus.unhealthy?` that works for your database choice. At Shopify, a helper like `DatabaseStatus` checks the following MySQL metrics:
-
-* Replication lag across all regions
-* DB threads
-* DB is available for writes (otherwise indicates a failover happening)
-* [Semian](https://github.com/shopify/semian) open circuits

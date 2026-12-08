@@ -14,7 +14,7 @@ nil
 
 ### Bug fixes
 
-nil
+- [778](https://github.com/Shopify/job-iteration/pull/778) - Reset every deeper cursor when a nested enumerator finishes, so a nested enumerator that yields nothing no longer leaves a stale cursor that skips items on the next outer iteration.
 
 ## v1.20.0 (Dec 2, 2026)
 

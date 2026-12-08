@@ -37,9 +37,9 @@ module JobIteration
           # we need to go deeper
           next_index = index + 1
           iterate(current_objects + [object_from_enumerator], next_index, &block)
-          # reset cursor at the index of the nested enumerator that just finished, so we don't skip items when that
-          # index is reused in the next nested iteration
-          @cursors[next_index] = nil
+          # reset cursors at and below the index of the nested enumerator that just finished, so we don't skip items
+          # when those indexes are reused in the next nested iteration
+          @cursors.fill(nil, next_index)
           @cursors[index] = cursor_from_enumerator
         end
       end

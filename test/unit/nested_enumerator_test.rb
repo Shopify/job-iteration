@@ -65,6 +65,24 @@ module JobIteration
       end
     end
 
+    test "resets the cursors of deeper enumerators when an enumerator yields nothing" do
+      short_circuit = false
+      enums = [
+        ->(cursor) { array_enumerator([10, 20, 30], cursor: cursor) },
+        ->(outer, cursor) { array_enumerator(outer == 20 && short_circuit ? [] : [1, 2, 3], cursor: cursor) },
+        ->(outer, middle, cursor) do
+          array_enumerator([:a, :b, :c].map { |inner| [outer, middle, inner] }, cursor: cursor)
+        end,
+      ]
+
+      enum = NestedEnumerator.new(enums, cursor: [0, 0, 0]).each
+      assert_equal([[20, 2, :b], [0, 0, 1]], enum.first)
+
+      short_circuit = true
+      enum = NestedEnumerator.new(enums, cursor: [0, 0, 1]).each
+      assert_equal([[30, 1, :a], [1, nil, 0]], enum.first)
+    end
+
     private
 
     def build_enumerator(
@@ -73,6 +91,10 @@ module JobIteration
       cursor: nil
     )
       NestedEnumerator.new([outer, inner].compact, cursor: cursor).each
+    end
+
+    def array_enumerator(array, cursor:)
+      EnumeratorBuilder.new(nil).build_array_enumerator(array, cursor: cursor)
     end
 
     def records_enumerator(scope, cursor: nil)

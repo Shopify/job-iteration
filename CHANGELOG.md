@@ -2,7 +2,7 @@
 
 ### Breaking Changes
 
-nil
+- [785](https://github.com/Shopify/job-iteration/pull/785) - Drop support for Rails 7 and Ruby 3.1. The minimum supported versions are now Rails 8.0 and Ruby 3.2.
 
 ### Changes
 

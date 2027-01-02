@@ -21,7 +21,7 @@ module JobIteration
       @batch_size = batch_size
       @timezone = timezone
       @around_query = around_query
-      @columns = columns
+      @columns = ActiveRecordCursorColumns.resolve(relation, columns)
       @cursor = cursor
       @instance = instance
       @instances = instances
@@ -49,8 +49,8 @@ module JobIteration
     private
 
     def enumerate
-      cursor = finder_cursor
       Enumerator.new(method(:size)) do |yielder|
+        cursor = finder_cursor
         while (records = instrument_next_batch(cursor))
           yield yielder, records, cursor if records.any?
         end

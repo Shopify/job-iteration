@@ -14,6 +14,16 @@ module JobIteration
       end
     end
 
+    test "replaying records starts at the original cursor without repeating the deprecation" do
+      _, warnings = collect_deprecations(JobIteration::Deprecation) do
+        enum = build_enumerator(columns: ["products.id"], cursor: Product.first.id).records
+        first_pass = enum.to_a
+        assert_equal(9, first_pass.size)
+        assert_equal(first_pass, enum.to_a)
+      end
+      assert_equal(1, warnings.size)
+    end
+
     test "#records doesn't yield anything if the relation is empty" do
       enum = build_enumerator(relation: Product.none).records
 

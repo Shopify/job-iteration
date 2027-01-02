@@ -11,6 +11,7 @@ module JobIteration
           Array.wrap(columns)
         end
         raise ArgumentError, "Must specify at least one column" if columns.empty?
+        return columns if columns.all? { |column| column.is_a?(Arel::Attributes::Attribute) }
 
         legacy = false
         attributes = columns.map do |column|

@@ -279,6 +279,62 @@ module JobIteration
       assert_equal expected_num_queries, queries.size
     end
 
+    test "emits unquoted integer cursor predicates for primary key columns" do
+      first_id = Product.order(:id).first.id
+      queries = track_queries do
+        build_enumerator(batch_size: 1).take(2)
+      end
+
+      assert(queries.any? { |sql| sql.match?(/`products`\.`id` > #{first_id}\b/) })
+    end
+
+    test "handles table-qualified and joined-table cursor columns" do
+      relation = Product.joins(:comments)
+      expected = Comment.joins(:product).order("comments.id, products.id").pluck("comments.id", "products.id")
+
+      batches = []
+      queries = track_queries do
+        batches = build_enumerator(
+          relation: relation,
+          columns: ["comments.id", "products.id"],
+          batch_size: 2,
+        ).to_a
+      end
+
+      assert_equal(expected.each_slice(2).map(&:last), batches.map(&:second))
+      assert(queries.any? { |sql| sql.include?("`comments`.`id` >") && sql.include?("`products`.`id` >") })
+    end
+
+    test "serializes custom Active Record attribute types while keeping Ruby cursors" do
+      [1, 2, 3].each { |id| EncodedRecord.create!(id: id, name: "record-#{id}") }
+
+      batches = []
+      queries = track_queries do
+        build_enumerator(relation: EncodedRecord.all, batch_size: 1).each do |batch, cursor|
+          batches << [batch.pluck(:id), cursor]
+        end
+      end
+
+      assert_equal([[[1], 1], [[2], 2], [[3], 3]], batches)
+      batches.each { |_ids, cursor| assert_instance_of(Integer, cursor) }
+      assert(queries.any? { |sql| sql.include?("`encoded_records`.`id` > 'id:0000000001'") })
+
+      [1, "1"].each do |position|
+        resumed = build_enumerator(relation: EncodedRecord.all, batch_size: 2, cursor: position).map do |batch, cursor|
+          [batch.pluck(:id), cursor]
+        end
+        assert_equal([[[2, 3], 3]], resumed)
+      end
+    end
+
+    test "handles out-of-range integer cursors without raising RangeError" do
+      assert_equal([], build_enumerator(cursor: 2**63).to_a)
+      assert_equal(
+        Product.order(:id).pluck(:id),
+        build_enumerator(cursor: -(2**64)).flat_map { |batch, _cursor| batch.pluck(:id) },
+      )
+    end
+
     private
 
     def build_enumerator(
@@ -298,20 +354,6 @@ module JobIteration
       options[:around_query] = around_query if around_query
 
       JobIteration::ActiveRecordBatchEnumerator.new(relation, **options)
-    end
-
-    # Captures queries made against the database. Automatically filters out
-    # queries that populate model schemas, since those are just ActiveRecord
-    # doing its thing.
-    def track_queries(&block)
-      queries = []
-      query_cb = ->(*, payload) {
-        return if payload[:name] == "SCHEMA"
-
-        queries << payload[:sql]
-      }
-      ActiveSupport::Notifications.subscribed(query_cb, "sql.active_record", &block)
-      queries
     end
 
     def seed_orders!

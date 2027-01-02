@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "active_record_cursor_conditions"
+
 module JobIteration
   # Curious about how this works from the SQL perspective?
   # Check "Pagination Done the Right way": https://bit.ly/2Rq7iPF
@@ -108,21 +110,7 @@ module JobIteration
     protected
 
     def conditions
-      i = @position.size - 1
-      column = @columns[i]
-      conditions = if @columns.size == @position.size
-        "#{column} > ?"
-      else
-        "#{column} >= ?"
-      end
-      while i > 0
-        i -= 1
-        column = @columns[i]
-        conditions = "#{column} > ? OR (#{column} = ? AND (#{conditions}))"
-      end
-      ret = @position.reduce([conditions]) { |params, value| params << value << value }
-      ret.pop
-      ret
+      ActiveRecordCursorConditions.build(@base_relation, @columns, @position)
     end
   end
 end

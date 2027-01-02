@@ -248,6 +248,74 @@ module JobIteration
       assert_match(/integer primary key/, error.message)
     end
 
+    test "enumerator emits unquoted integer cursor predicates for primary key columns" do
+      first_id = Product.order(:id).first.id
+      queries = track_queries do
+        build_enumerator(batch_size: 1).records.take(2)
+      end
+
+      assert(queries.any? { |sql| sql.match?(/`products`\.`id` > #{first_id}\b/) })
+    end
+
+    test "enumerator handles table-qualified columns without double-qualifying ORDER BY" do
+      enum = build_enumerator(
+        relation: Product.joins(:comments).distinct,
+        columns: ["products.created_at", "products.id"],
+        batch_size: 1,
+      ).records
+
+      queries = track_queries do
+        records = enum.map { |record, _cursor| record }
+        assert_equal(Product.joins(:comments).distinct.order("products.created_at, products.id").to_a, records)
+      end
+
+      refute(queries.any? { |sql| sql.include?("products.products.") })
+    end
+
+    test "enumerator serializes custom Active Record attribute types while keeping Ruby cursors" do
+      [1, 2, 3].each { |id| EncodedRecord.create!(id: id, name: "record-#{id}") }
+
+      yielded = []
+      queries = track_queries do
+        build_enumerator(relation: EncodedRecord.all, batch_size: 1).records.each do |record, cursor|
+          yielded << [record.id, cursor]
+        end
+      end
+
+      assert_equal([[1, 1], [2, 2], [3, 3]], yielded)
+      yielded.each { |_id, cursor| assert_instance_of(Integer, cursor) }
+      assert(queries.any? { |sql| sql.include?("`encoded_records`.`id` > 'id:0000000001'") })
+
+      [1, "1"].each do |position|
+        resumed_enum = build_enumerator(relation: EncodedRecord.all, batch_size: 2, cursor: position).records
+        resumed = resumed_enum.map { |record, cursor| [record.id, cursor] }
+        assert_equal([[2, 2], [3, 3]], resumed)
+      end
+    end
+
+    test "enumerator handles out-of-range integer cursors without raising RangeError" do
+      assert_equal([], build_enumerator(cursor: 2**63).records.to_a)
+      assert_equal(
+        Product.order(:id).pluck(:id),
+        build_enumerator(cursor: -(2**64)).records.map { |record, _cursor| record.id },
+      )
+
+      Order.create!(name: "Shop 1", shop_id: 1)
+      Order.create!(name: "Shop 2", shop_id: 2)
+      assert_equal([], build_enumerator(relation: Order.all, columns: [:shop_id, :id], cursor: [2**63, 1]).records.to_a)
+      remaining = build_enumerator(relation: Order.all, columns: [:shop_id, :id], cursor: [1, 2**63]).records
+      assert_equal(["Shop 2"], remaining.map { |record, _cursor| record.name })
+    end
+
+    test "a partial cursor includes records matching the last supplied column" do
+      TravelRoute.create!(origin: "A", destination: "B")
+      TravelRoute.create!(origin: "B", destination: "A")
+      TravelRoute.create!(origin: "B", destination: "C")
+
+      records = build_enumerator(relation: TravelRoute.all, batch_size: 1, cursor: ["B"]).records
+      assert_equal([["B", "A"], ["B", "C"]], records.map { |_record, cursor| cursor })
+    end
+
     private
 
     def build_enumerator(

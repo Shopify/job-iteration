@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "active_record_batch_enumerator/column_manager"
+require_relative "active_record_cursor_conditions"
 
 module JobIteration
   # Builds Batch Enumerator based on ActiveRecord Relation.
@@ -41,8 +42,8 @@ module JobIteration
 
     def next_batch
       relation = @base_relation.limit(@batch_size)
-      if conditions.any?
-        relation = relation.where(*conditions)
+      if (cursor_conditions = conditions).any?
+        relation = relation.where(*cursor_conditions)
       end
 
       cursor_values, pkey_ids = execute_query do
@@ -103,21 +104,7 @@ module JobIteration
     end
 
     def conditions
-      column_index = @cursor.size - 1
-      column = @column_mgr.columns[column_index]
-      where_clause = if @column_mgr.columns.size == @cursor.size
-        "#{column} > ?"
-      else
-        "#{column} >= ?"
-      end
-      while column_index > 0
-        column_index -= 1
-        column = @column_mgr.columns[column_index]
-        where_clause = "#{column} > ? OR (#{column} = ? AND (#{where_clause}))"
-      end
-      ret = @cursor.reduce([where_clause]) { |params, value| params << value << value }
-      ret.pop
-      ret
+      ActiveRecordCursorConditions.build(@base_relation, @column_mgr.columns, @cursor)
     end
 
     def serialize_column_values!(column_values)

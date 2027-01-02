@@ -252,7 +252,7 @@ module JobIteration
 
     test "(composite primary key) columns with only one primary key column still queries for all primary key values" do
       queries = track_queries do
-        enum = build_enumerator(relation: Order.all, columns: ["orders.id", :name])
+        enum = build_enumerator(relation: Order.all, columns: [Order.arel_table[:id], :name])
         enum.first
       end
       assert_match(/\A\s?`orders`.`id`, `orders`.`name`, `orders`.`shop_id`\z/, queries.first[/SELECT (.*) FROM/, 1])
@@ -260,7 +260,7 @@ module JobIteration
 
     test "(composite primary key) columns configured with primary key only queries primary key columns once" do
       queries = track_queries do
-        enum = build_enumerator(relation: Order.all, columns: [:name, :id, "orders.shop_id"])
+        enum = build_enumerator(relation: Order.all, columns: [:name, :id, Order.arel_table[:shop_id]])
         enum.first
       end
       assert_match(/\A\s?`orders`.`name`, `orders`.`id`, `orders`.`shop_id`\z/, queries.first[/SELECT (.*) FROM/, 1])
@@ -288,21 +288,32 @@ module JobIteration
       assert(queries.any? { |sql| sql.match?(/`products`\.`id` > #{first_id}\b/) })
     end
 
-    test "handles table-qualified and joined-table cursor columns" do
-      relation = Product.joins(:comments)
-      expected = Comment.joins(:product).order("comments.id, products.id").pluck("comments.id", "products.id")
+    test "Arel attributes and deprecated joined column strings yield the same batch cursors" do
+      scope = Product.joins(:comments)
+      expected = Comment.order(:id).pluck(:id, :product_id).each_slice(2).map(&:last)
+      columns = [Comment.arel_table[:id], Product.arel_table[:id]]
 
-      batches = []
-      queries = track_queries do
-        batches = build_enumerator(
-          relation: relation,
-          columns: ["comments.id", "products.id"],
-          batch_size: 2,
-        ).to_a
+      assert_not_deprecated(JobIteration::Deprecation) do
+        batches = build_enumerator(relation: scope, columns: columns, batch_size: 2).take(expected.size + 1)
+        assert_equal(expected, batches.map(&:last))
       end
 
-      assert_equal(expected.each_slice(2).map(&:last), batches.map(&:second))
-      assert(queries.any? { |sql| sql.include?("`comments`.`id` >") && sql.include?("`products`.`id` >") })
+      batches, warnings = collect_deprecations(JobIteration::Deprecation) do
+        enum = build_enumerator(relation: scope, columns: ["comments.id", "products.id"], batch_size: 2)
+        enum.take(expected.size + 1)
+      end
+      assert_equal(expected, batches.map(&:last))
+      assert_equal(1, warnings.size)
+      assert_includes(warnings.first, "Table-qualified cursor column strings are deprecated")
+    end
+
+    test "a joined ID does not replace the base primary key when plucking batches" do
+      scope = Product.joins(:comments)
+      enum = build_enumerator(relation: scope, columns: [Comment.arel_table[:id]], batch_size: 1)
+      comment = Comment.order(:id).last
+      batch, cursor = enum.take(Comment.count).last
+      assert_equal(comment.id, cursor)
+      assert_equal([comment.product_id], batch.pluck("products.id").uniq)
     end
 
     test "serializes custom Active Record attribute types while keeping Ruby cursors" do

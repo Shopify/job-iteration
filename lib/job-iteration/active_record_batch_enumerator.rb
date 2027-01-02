@@ -23,7 +23,7 @@ module JobIteration
         raise JobIteration::ActiveRecordCursor::ConditionNotSupportedError
       end
 
-      @base_relation = relation.reorder(@column_mgr.columns.join(","))
+      @base_relation = relation.reorder(*@column_mgr.columns)
     end
 
     def each
@@ -104,7 +104,7 @@ module JobIteration
     end
 
     def conditions
-      ActiveRecordCursorConditions.build(@base_relation, @column_mgr.columns, @cursor)
+      ActiveRecordCursorConditions.build(@column_mgr.columns, @cursor)
     end
 
     def serialize_column_values!(column_values)

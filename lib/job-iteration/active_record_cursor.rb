@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "active_record_cursor_columns"
 require_relative "active_record_cursor_conditions"
 
 module JobIteration
@@ -22,22 +23,24 @@ module JobIteration
 
     def initialize(relation, columns, position, instance, instances, around_query: nil)
       @around_query = around_query
-      @columns = if columns
-        Array(columns)
-      else
-        Array(relation.primary_key).map { |pk| "#{relation.table_name}.#{pk}" }
-      end
+      @columns = ActiveRecordCursorColumns.resolve(relation, columns)
       self.position = Array.wrap(position)
-      raise ArgumentError, "Must specify at least one column" if columns.empty?
-      if relation.joins_values.present? && !@columns.all? { |column| column.to_s.include?(".") }
-        raise ArgumentError, "You need to specify fully-qualified columns if you join a table"
-      end
 
       if relation.arel.orders.present? || relation.arel.taken.present?
         raise ConditionNotSupportedError
       end
 
-      @base_relation = relation.reorder(@columns.join(","))
+      @base_relation = relation.reorder(*@columns)
+      @joined_aliases = {}
+      @columns.each_with_index do |column, index|
+        next if column.relation == relation.arel_table
+
+        # Select joined cursor values separately so comments.id cannot overwrite products.id.
+        @base_relation = @base_relation.select(relation.arel_table[Arel.star]) if @base_relation.select_values.empty?
+        name = "__job_iteration_cursor_#{index}"
+        @joined_aliases[column] = name
+        @base_relation = @base_relation.select(column.as(name))
+      end
 
       if instances.present?
         pk = relation.primary_key
@@ -67,13 +70,16 @@ module JobIteration
     end
 
     def update_from_record(record)
-      self.position = @columns.map do |column|
-        method = column.to_s.split(".").last
+      self.position = values_from_record(record)
+    end
 
-        if method == "id"
-          record.id_value
+    def values_from_record(record)
+      @columns.map do |column|
+        if (name = @joined_aliases[column])
+          value = record.read_attribute_before_type_cast(name)
+          column.able_to_type_cast? ? column.type_caster.deserialize(value) : value
         else
-          record.send(method.to_sym)
+          record.read_attribute(column.name)
         end
       end
     end
@@ -110,7 +116,7 @@ module JobIteration
     protected
 
     def conditions
-      ActiveRecordCursorConditions.build(@base_relation, @columns, @position)
+      ActiveRecordCursorConditions.build(@columns, @position)
     end
   end
 end

@@ -257,19 +257,51 @@ module JobIteration
       assert(queries.any? { |sql| sql.match?(/`products`\.`id` > #{first_id}\b/) })
     end
 
-    test "enumerator handles table-qualified columns without double-qualifying ORDER BY" do
-      enum = build_enumerator(
-        relation: Product.joins(:comments).distinct,
-        columns: ["products.created_at", "products.id"],
-        batch_size: 1,
-      ).records
-
-      queries = track_queries do
-        records = enum.map { |record, _cursor| record }
-        assert_equal(Product.joins(:comments).distinct.order("products.created_at, products.id").to_a, records)
+    test "deprecated table-qualified strings resolve once without double-qualifying ORDER BY" do
+      scope = Product.joins(:comments).distinct
+      records, warnings = collect_deprecations(JobIteration::Deprecation) do
+        enum = build_enumerator(relation: scope, columns: ["products.created_at", "products.id"], batch_size: 1)
+        enum.records.map { |record, _cursor| record }
       end
 
-      refute(queries.any? { |sql| sql.include?("products.products.") })
+      assert_equal(scope.order("products.created_at, products.id").to_a, records)
+      assert_equal(1, warnings.size)
+      assert_includes(warnings.first, "Product.arel_table[:id]")
+    end
+
+    test "legacy quoted and schema-qualified columns still use the model's custom type" do
+      [1, 2].each { |id| EncodedRecord.create!(id: id) }
+
+      ['"encoded_records"."id"', "`encoded_records`.`id`", "core.encoded_records.id"].each do |name|
+        assert_deprecated("Table-qualified cursor column strings", JobIteration::Deprecation) do
+          enum = build_enumerator(relation: EncodedRecord.all, columns: [name], cursor: 1)
+          assert_equal(2, enum.records.first.last)
+        end
+      end
+    end
+
+    test "Arel attributes distinguish the joined ID from the record ID across batches and resumes" do
+      scope = Product.joins(:comments)
+      columns = [Comment.arel_table[:id], Product.arel_table[:id]]
+      expected = Comment.order(:id).pluck(:id, :product_id)
+
+      assert_not_deprecated(JobIteration::Deprecation) do
+        enum = build_enumerator(relation: scope, columns: columns, batch_size: 2)
+        rows = enum.records.take(expected.size + 1)
+        assert_equal(expected, rows.map(&:last))
+        assert_equal(expected.map(&:last), rows.map { |record, _cursor| record.id })
+
+        resumed = build_enumerator(relation: scope, columns: columns, cursor: expected[2], batch_size: 1)
+        assert_equal(expected.drop(3), resumed.batches.take(expected.size).map(&:last))
+      end
+    end
+
+    test "defaults, symbols and bare column names do not warn" do
+      assert_not_deprecated(JobIteration::Deprecation) do
+        assert_equal(Product.first, build_enumerator.records.first.first)
+        assert_equal(Product.first, build_enumerator(columns: [:id]).records.first.first)
+        assert_equal(Product.first, build_enumerator(columns: ["id"]).records.first.first)
+      end
     end
 
     test "enumerator serializes custom Active Record attribute types while keeping Ruby cursors" do

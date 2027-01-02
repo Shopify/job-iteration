@@ -6,7 +6,7 @@ nil
 
 ### Changes
 
-nil
+- [783](https://github.com/Shopify/job-iteration/pull/783) - Active Record enumerators now accept Arel attributes in `columns:`. Table-qualified strings such as `"products.id"` are deprecated. Use `Product.arel_table[:id]` instead.
 
 ### Features
 

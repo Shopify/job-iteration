@@ -108,6 +108,17 @@ module JobIteration
     #          OR (created_at = '$LAST_CREATED_AT_CURSOR' AND (id > '$LAST_ID_CURSOR')))
     #        ORDER BY created_at, id LIMIT 100
     #
+    # For joins, use Arel attributes to identify which table each cursor column belongs to.
+    # Table-qualified strings such as <tt>"comments.id"</tt> are deprecated. For example:
+    #
+    #   comments = Comment.arel_table
+    #   products = Product.arel_table
+    #   enumerator_builder.active_record_on_records(
+    #     Product.joins(:comments),
+    #     columns: [comments[:id], products[:id]],
+    #     cursor: cursor,
+    #   )
+    #
     # As a result of this query pattern, if the values in these columns change for the records in scope during
     # iteration, they may be skipped or yielded multiple times depending on the nature of the update and the
     # cursor's value. If the value gets updated to a greater value than the cursor's value, it will get yielded

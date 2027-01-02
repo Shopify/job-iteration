@@ -5,17 +5,17 @@ module JobIteration
   # @private
   module ActiveRecordCursorConditions
     class << self
-      def build(relation, columns, values)
+      def build(columns, values)
         return [] if values.empty?
 
         index = values.size - 1
-        attribute = arel_attribute(relation, columns[index])
+        attribute = columns[index]
         operator = columns.size == values.size ? :gt : :gteq
         node = build_predicate(attribute, operator, values[index])
 
         while index > 0
           index -= 1
-          attribute = arel_attribute(relation, columns[index])
+          attribute = columns[index]
           value = values[index]
           node = build_predicate(attribute, :gt, value).or(
             build_predicate(attribute, :eq, value).and(node),
@@ -26,26 +26,6 @@ module JobIteration
       end
 
       private
-
-      def arel_attribute(relation, column)
-        return column if column.is_a?(Arel::Attributes::Attribute)
-
-        table_part, dot, column_part = column.to_s.rpartition(".")
-        if dot.empty?
-          column_name = column_part.delete('`"')
-          return relation.arel_table[column_name]
-        end
-
-        table_name = table_part.delete('`"')
-        column_name = column_part.delete('`"')
-        base_table = relation.table_name
-
-        if table_name == base_table || table_name.end_with?(".#{base_table}")
-          relation.arel_table[column_name]
-        else
-          relation.predicate_builder.resolve_arel_attribute(table_name, column_name)
-        end
-      end
 
       def build_predicate(attribute, operator, value)
         type = attribute.able_to_type_cast? ? attribute.type_caster : nil

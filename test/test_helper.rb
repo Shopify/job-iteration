@@ -38,6 +38,12 @@ end
 class Event < ActiveRecord::Base
 end
 
+# The MySQL suite uses this type to verify that cursor predicates call the
+# column's custom serializer. Jobs keep the integer 1, but MySQL stores
+# "id:0000000001". Skipping serialization can repeat the first row.
+#
+# TODO: Add a PostgreSQL test suite that covers pagination and resume with
+# integer cursors mapped to native UUID primary keys.
 class EncodedIntegerType < ActiveModel::Type::Value
   PREFIX = "id:"
 

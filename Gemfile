@@ -43,7 +43,7 @@ else
   gem "railties"
 end
 
-gem "mysql2", github: "brianmario/mysql2"
+gem "trilogy", "~> 2.7"
 gem "globalid"
 gem "i18n"
 gem "redis"

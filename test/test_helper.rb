@@ -38,6 +38,37 @@ end
 class Event < ActiveRecord::Base
 end
 
+# The MySQL suite uses this type to verify that cursor predicates call the
+# column's custom serializer. Jobs keep the integer 1, but MySQL stores
+# "id:0000000001". Skipping serialization can repeat the first row.
+#
+# TODO: Add a PostgreSQL test suite that covers pagination and resume with
+# integer cursors mapped to native UUID primary keys.
+class EncodedIntegerType < ActiveModel::Type::Value
+  PREFIX = "id:"
+
+  def cast(value)
+    return if value.nil?
+    return value if value.is_a?(Integer)
+
+    value.to_s.delete_prefix(PREFIX).to_i
+  end
+
+  def deserialize(value)
+    cast(value)
+  end
+
+  def serialize(value)
+    return if value.nil?
+
+    format("#{PREFIX}%010d", cast(value))
+  end
+end
+
+class EncodedRecord < ActiveRecord::Base
+  attribute :id, EncodedIntegerType.new
+end
+
 mysql_host = ENV.fetch("MYSQL_HOST") { "localhost" }
 mysql_port = ENV.fetch("MYSQL_PORT") { 3306 }
 service_namespace = ENV.fetch("SERVICE_NAMESPACE") { nil }
@@ -93,6 +124,10 @@ ActiveRecord::Migration.suppress_messages do
     create_table(:events, force: true) do |t|
       t.string(:name)
       t.date(:occurred_on)
+    end
+
+    create_table(:encoded_records, id: :string, force: true) do |t|
+      t.string(:name)
     end
   end
 end
@@ -162,6 +197,16 @@ class IterationUnitTest < ActiveSupport::TestCase
     ActiveRecord::Base.connection.truncate(Comment.table_name)
     ActiveRecord::Base.connection.truncate(Order.table_name)
     ActiveRecord::Base.connection.truncate(Event.table_name)
+    ActiveRecord::Base.connection.truncate(EncodedRecord.table_name)
+  end
+
+  def track_queries(&block)
+    queries = []
+    query_cb = ->(*, payload) do
+      queries << payload[:sql] unless payload[:name] == "SCHEMA"
+    end
+    ActiveSupport::Notifications.subscribed(query_cb, "sql.active_record", &block)
+    queries
   end
 
   def with_global_default_retry_backoff(backoff)

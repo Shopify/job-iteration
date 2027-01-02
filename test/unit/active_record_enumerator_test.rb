@@ -14,6 +14,16 @@ module JobIteration
       end
     end
 
+    test "replaying records starts at the original cursor without repeating the deprecation" do
+      _, warnings = collect_deprecations(JobIteration::Deprecation) do
+        enum = build_enumerator(columns: ["products.id"], cursor: Product.first.id).records
+        first_pass = enum.to_a
+        assert_equal(9, first_pass.size)
+        assert_equal(first_pass, enum.to_a)
+      end
+      assert_equal(1, warnings.size)
+    end
+
     test "#records doesn't yield anything if the relation is empty" do
       enum = build_enumerator(relation: Product.none).records
 
@@ -246,6 +256,106 @@ module JobIteration
       enum = build_enumerator(relation: TravelRoute.all, instance: 0, instances: 3)
       error = assert_raises(ArgumentError) { enum.records.first }
       assert_match(/integer primary key/, error.message)
+    end
+
+    test "enumerator emits unquoted integer cursor predicates for primary key columns" do
+      first_id = Product.order(:id).first.id
+      queries = track_queries do
+        build_enumerator(batch_size: 1).records.take(2)
+      end
+
+      assert(queries.any? { |sql| sql.match?(/`products`\.`id` > #{first_id}\b/) })
+    end
+
+    test "deprecated table-qualified strings resolve once without double-qualifying ORDER BY" do
+      scope = Product.joins(:comments).distinct
+      records, warnings = collect_deprecations(JobIteration::Deprecation) do
+        enum = build_enumerator(relation: scope, columns: ["products.created_at", "products.id"], batch_size: 1)
+        enum.records.map { |record, _cursor| record }
+      end
+
+      assert_equal(scope.order("products.created_at, products.id").to_a, records)
+      assert_equal(1, warnings.size)
+      assert_includes(warnings.first, "Product.arel_table[:id]")
+    end
+
+    test "legacy quoted and schema-qualified columns still use the model's custom type" do
+      [1, 2].each { |id| EncodedRecord.create!(id: id) }
+
+      ['"encoded_records"."id"', "`encoded_records`.`id`", "core.encoded_records.id"].each do |name|
+        assert_deprecated("Table-qualified cursor column strings", JobIteration::Deprecation) do
+          enum = build_enumerator(relation: EncodedRecord.all, columns: [name], cursor: 1)
+          assert_equal(2, enum.records.first.last)
+        end
+      end
+    end
+
+    test "Arel attributes distinguish the joined ID from the record ID across batches and resumes" do
+      scope = Product.joins(:comments)
+      columns = [Comment.arel_table[:id], Product.arel_table[:id]]
+      expected = Comment.order(:id).pluck(:id, :product_id)
+
+      assert_not_deprecated(JobIteration::Deprecation) do
+        enum = build_enumerator(relation: scope, columns: columns, batch_size: 2)
+        rows = enum.records.take(expected.size + 1)
+        assert_equal(expected, rows.map(&:last))
+        assert_equal(expected.map(&:last), rows.map { |record, _cursor| record.id })
+
+        resumed = build_enumerator(relation: scope, columns: columns, cursor: expected[2], batch_size: 1)
+        assert_equal(expected.drop(3), resumed.batches.take(expected.size).map(&:last))
+      end
+    end
+
+    test "defaults, symbols and bare column names do not warn" do
+      assert_not_deprecated(JobIteration::Deprecation) do
+        assert_equal(Product.first, build_enumerator.records.first.first)
+        assert_equal(Product.first, build_enumerator(columns: [:id]).records.first.first)
+        assert_equal(Product.first, build_enumerator(columns: ["id"]).records.first.first)
+      end
+    end
+
+    test "enumerator serializes custom Active Record attribute types while keeping Ruby cursors" do
+      [1, 2, 3].each { |id| EncodedRecord.create!(id: id, name: "record-#{id}") }
+
+      yielded = nil
+      queries = track_queries do
+        # A comparison against the unencoded ID can repeat the first record indefinitely.
+        records = build_enumerator(relation: EncodedRecord.all, batch_size: 1).records
+        yielded = records.take(4).map { |record, cursor| [record.id, cursor] }
+      end
+
+      assert_equal([[1, 1], [2, 2], [3, 3]], yielded)
+      yielded.each { |_id, cursor| assert_instance_of(Integer, cursor) }
+      assert(queries.any? { |sql| sql.include?("`encoded_records`.`id` > 'id:0000000001'") })
+
+      [1, "1"].each do |position|
+        resumed_enum = build_enumerator(relation: EncodedRecord.all, batch_size: 2, cursor: position).records
+        resumed = resumed_enum.take(3).map { |record, cursor| [record.id, cursor] }
+        assert_equal([[2, 2], [3, 3]], resumed)
+      end
+    end
+
+    test "enumerator handles out-of-range integer cursors without raising RangeError" do
+      assert_equal([], build_enumerator(cursor: 2**63).records.to_a)
+      assert_equal(
+        Product.order(:id).pluck(:id),
+        build_enumerator(cursor: -(2**64)).records.map { |record, _cursor| record.id },
+      )
+
+      Order.create!(name: "Shop 1", shop_id: 1)
+      Order.create!(name: "Shop 2", shop_id: 2)
+      assert_equal([], build_enumerator(relation: Order.all, columns: [:shop_id, :id], cursor: [2**63, 1]).records.to_a)
+      remaining = build_enumerator(relation: Order.all, columns: [:shop_id, :id], cursor: [1, 2**63]).records
+      assert_equal(["Shop 2"], remaining.map { |record, _cursor| record.name })
+    end
+
+    test "a partial cursor includes records matching the last supplied column" do
+      TravelRoute.create!(origin: "A", destination: "B")
+      TravelRoute.create!(origin: "B", destination: "A")
+      TravelRoute.create!(origin: "B", destination: "C")
+
+      records = build_enumerator(relation: TravelRoute.all, batch_size: 1, cursor: ["B"]).records
+      assert_equal([["B", "A"], ["B", "C"]], records.map { |_record, cursor| cursor })
     end
 
     private

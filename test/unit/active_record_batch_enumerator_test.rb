@@ -252,7 +252,7 @@ module JobIteration
 
     test "(composite primary key) columns with only one primary key column still queries for all primary key values" do
       queries = track_queries do
-        enum = build_enumerator(relation: Order.all, columns: ["orders.id", :name])
+        enum = build_enumerator(relation: Order.all, columns: [Order.arel_table[:id], :name])
         enum.first
       end
       assert_match(/\A\s?`orders`.`id`, `orders`.`name`, `orders`.`shop_id`\z/, queries.first[/SELECT (.*) FROM/, 1])
@@ -260,7 +260,7 @@ module JobIteration
 
     test "(composite primary key) columns configured with primary key only queries primary key columns once" do
       queries = track_queries do
-        enum = build_enumerator(relation: Order.all, columns: [:name, :id, "orders.shop_id"])
+        enum = build_enumerator(relation: Order.all, columns: [:name, :id, Order.arel_table[:shop_id]])
         enum.first
       end
       assert_match(/\A\s?`orders`.`name`, `orders`.`id`, `orders`.`shop_id`\z/, queries.first[/SELECT (.*) FROM/, 1])
@@ -277,6 +277,81 @@ module JobIteration
 
       expected_num_queries = num_batches + 1
       assert_equal expected_num_queries, queries.size
+    end
+
+    test "emits unquoted integer cursor predicates for primary key columns" do
+      first_id = Product.order(:id).first.id
+      queries = track_queries do
+        build_enumerator(batch_size: 1).take(2)
+      end
+
+      assert(queries.any? { |sql| sql.match?(/`products`\.`id` > #{first_id}\b/) })
+    end
+
+    test "Arel attributes and deprecated joined column strings yield the same batch cursors" do
+      scope = Product.joins(:comments)
+      expected = Comment.order(:id).pluck(:id, :product_id).each_slice(2).map(&:last)
+      columns = [Comment.arel_table[:id], Product.arel_table[:id]]
+
+      assert_not_deprecated(JobIteration::Deprecation) do
+        batches = build_enumerator(relation: scope, columns: columns, batch_size: 2).take(expected.size + 1)
+        assert_equal(expected, batches.map(&:last))
+      end
+
+      batches, warnings = collect_deprecations(JobIteration::Deprecation) do
+        enum = build_enumerator(relation: scope, columns: ["comments.id", "products.id"], batch_size: 2)
+        enum.take(expected.size + 1)
+      end
+      assert_equal(expected, batches.map(&:last))
+      assert_equal(1, warnings.size)
+      assert_includes(warnings.first, "Table-qualified cursor column strings are deprecated")
+    end
+
+    test "a joined ID does not replace the base primary key when plucking batches" do
+      scope = Product.joins(:comments)
+      enum = build_enumerator(relation: scope, columns: [Comment.arel_table[:id]], batch_size: 1)
+      comment = Comment.order(:id).last
+      batch, cursor = enum.take(Comment.count).last
+      assert_equal(comment.id, cursor)
+      assert_equal([comment.product_id], batch.pluck("products.id").uniq)
+    end
+
+    test "serializes custom Active Record attribute types while keeping Ruby cursors" do
+      [1, 2, 3].each { |id| EncodedRecord.create!(id: id, name: "record-#{id}") }
+
+      batches = nil
+      queries = track_queries do
+        # Bound the walk in case a regression keeps returning the first batch.
+        enum = build_enumerator(relation: EncodedRecord.all, batch_size: 1)
+        batches = enum.take(4).map { |batch, cursor| [batch.pluck(:id), cursor] }
+      end
+
+      assert_equal([[[1], 1], [[2], 2], [[3], 3]], batches)
+      batches.each { |_ids, cursor| assert_instance_of(Integer, cursor) }
+      assert(queries.any? { |sql| sql.include?("`encoded_records`.`id` > 'id:0000000001'") })
+
+      [1, "1"].each do |position|
+        enum = build_enumerator(relation: EncodedRecord.all, batch_size: 2, cursor: position)
+        resumed = enum.take(2).map { |batch, cursor| [batch.pluck(:id), cursor] }
+        assert_equal([[[2, 3], 3]], resumed)
+      end
+    end
+
+    test "preserves the timestamp string when resuming from a datetime cursor" do
+      timestamp = "2026-11-01 01:30:00.123456789"
+      queries = track_queries do
+        build_enumerator(columns: [:created_at, :id], cursor: [timestamp, 1]).first
+      end
+
+      assert_includes(queries.first, "`products`.`created_at` > '#{timestamp}'")
+    end
+
+    test "handles out-of-range integer cursors without raising RangeError" do
+      assert_equal([], build_enumerator(cursor: 2**63).to_a)
+      assert_equal(
+        Product.order(:id).pluck(:id),
+        build_enumerator(cursor: -(2**64)).flat_map { |batch, _cursor| batch.pluck(:id) },
+      )
     end
 
     private
@@ -298,20 +373,6 @@ module JobIteration
       options[:around_query] = around_query if around_query
 
       JobIteration::ActiveRecordBatchEnumerator.new(relation, **options)
-    end
-
-    # Captures queries made against the database. Automatically filters out
-    # queries that populate model schemas, since those are just ActiveRecord
-    # doing its thing.
-    def track_queries(&block)
-      queries = []
-      query_cb = ->(*, payload) {
-        return if payload[:name] == "SCHEMA"
-
-        queries << payload[:sql]
-      }
-      ActiveSupport::Notifications.subscribed(query_cb, "sql.active_record", &block)
-      queries
     end
 
     def seed_orders!

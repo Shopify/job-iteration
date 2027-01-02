@@ -15,6 +15,7 @@ nil
 ### Bug fixes
 
 - [778](https://github.com/Shopify/job-iteration/pull/778) - Reset every deeper cursor when a nested enumerator finishes, so a nested enumerator that yields nothing no longer leaves a stale cursor that skips items on the next outer iteration.
+- [783](https://github.com/Shopify/job-iteration/pull/783) - Fix Active Record enumerators repeating or skipping rows when a cursor column stores values in a different format than Ruby uses.
 
 ## v1.20.0 (Dec 2, 2026)
 

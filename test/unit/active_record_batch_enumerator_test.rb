@@ -308,11 +308,11 @@ module JobIteration
     test "serializes custom Active Record attribute types while keeping Ruby cursors" do
       [1, 2, 3].each { |id| EncodedRecord.create!(id: id, name: "record-#{id}") }
 
-      batches = []
+      batches = nil
       queries = track_queries do
-        build_enumerator(relation: EncodedRecord.all, batch_size: 1).each do |batch, cursor|
-          batches << [batch.pluck(:id), cursor]
-        end
+        # Bound the walk in case a regression keeps returning the first batch.
+        enum = build_enumerator(relation: EncodedRecord.all, batch_size: 1)
+        batches = enum.take(4).map { |batch, cursor| [batch.pluck(:id), cursor] }
       end
 
       assert_equal([[[1], 1], [[2], 2], [[3], 3]], batches)
@@ -320,11 +320,19 @@ module JobIteration
       assert(queries.any? { |sql| sql.include?("`encoded_records`.`id` > 'id:0000000001'") })
 
       [1, "1"].each do |position|
-        resumed = build_enumerator(relation: EncodedRecord.all, batch_size: 2, cursor: position).map do |batch, cursor|
-          [batch.pluck(:id), cursor]
-        end
+        enum = build_enumerator(relation: EncodedRecord.all, batch_size: 2, cursor: position)
+        resumed = enum.take(2).map { |batch, cursor| [batch.pluck(:id), cursor] }
         assert_equal([[[2, 3], 3]], resumed)
       end
+    end
+
+    test "preserves the timestamp string when resuming from a datetime cursor" do
+      timestamp = "2026-11-01 01:30:00.123456789"
+      queries = track_queries do
+        build_enumerator(columns: [:created_at, :id], cursor: [timestamp, 1]).first
+      end
+
+      assert_includes(queries.first, "`products`.`created_at` > '#{timestamp}'")
     end
 
     test "handles out-of-range integer cursors without raising RangeError" do

@@ -275,11 +275,11 @@ module JobIteration
     test "enumerator serializes custom Active Record attribute types while keeping Ruby cursors" do
       [1, 2, 3].each { |id| EncodedRecord.create!(id: id, name: "record-#{id}") }
 
-      yielded = []
+      yielded = nil
       queries = track_queries do
-        build_enumerator(relation: EncodedRecord.all, batch_size: 1).records.each do |record, cursor|
-          yielded << [record.id, cursor]
-        end
+        # A comparison against the unencoded ID can repeat the first record indefinitely.
+        records = build_enumerator(relation: EncodedRecord.all, batch_size: 1).records
+        yielded = records.take(4).map { |record, cursor| [record.id, cursor] }
       end
 
       assert_equal([[1, 1], [2, 2], [3, 3]], yielded)
@@ -288,7 +288,7 @@ module JobIteration
 
       [1, "1"].each do |position|
         resumed_enum = build_enumerator(relation: EncodedRecord.all, batch_size: 2, cursor: position).records
-        resumed = resumed_enum.map { |record, cursor| [record.id, cursor] }
+        resumed = resumed_enum.take(3).map { |record, cursor| [record.id, cursor] }
         assert_equal([[2, 2], [3, 3]], resumed)
       end
     end

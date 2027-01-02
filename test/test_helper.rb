@@ -44,7 +44,7 @@ service_namespace = ENV.fetch("SERVICE_NAMESPACE") { nil }
 db_name = "job_iteration_test#{service_namespace ? "_#{service_namespace}" : ""}"
 
 connection_config = {
-  adapter: "mysql2",
+  adapter: "trilogy",
   database: db_name,
   username: "root",
   host: mysql_host,

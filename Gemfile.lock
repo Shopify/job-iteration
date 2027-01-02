@@ -1,10 +1,3 @@
-GIT
-  remote: https://github.com/brianmario/mysql2
-  revision: 42e6eeb1c1b5aa1cc5e7396977c5c576b40ccc91
-  specs:
-    mysql2 (0.5.7)
-      bigdecimal
-
 PATH
   remote: .
   specs:
@@ -246,6 +239,8 @@ GEM
     thor (1.5.0)
     tilt (2.10.0)
     timeout (0.6.1)
+    trilogy (2.13.3)
+      bigdecimal
     tsort (0.2.0)
     tzinfo (2.0.6)
       concurrent-ruby (~> 1.0)
@@ -274,7 +269,6 @@ DEPENDENCIES
   logger
   mocha
   mutex_m
-  mysql2!
   pry
   railties
   rake
@@ -284,6 +278,7 @@ DEPENDENCIES
   sidekiq (>= 8.0.9)
   sorbet-runtime (>= 0.6.12698)
   tapioca (>= 0.20)
+  trilogy (~> 2.7)
   yard
 
 BUNDLED WITH

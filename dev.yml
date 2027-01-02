@@ -5,9 +5,6 @@ name: job-iteration
 nix: true
 up:
   - packages:
-      - mysql_client
-      - libyaml
-      - zstd
       - openssl
   - ruby
   - bundler
